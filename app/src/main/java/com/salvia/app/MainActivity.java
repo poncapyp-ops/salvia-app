@@ -1,142 +1,131 @@
 package com.salvia.app;
 
+import android.annotation.SuppressLint;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.util.Log;
 import android.webkit.JavascriptInterface;
-import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.yandex.mobile.ads.common.AdRequestError;
-import com.yandex.mobile.ads.common.ImpressionData;
-import com.yandex.mobile.ads.common.MobileAds;
-import com.yandex.mobile.ads.rewarded.Reward;
-import com.yandex.mobile.ads.rewarded.RewardedAd;
-import com.yandex.mobile.ads.rewarded.RewardedAdEventListener;
-import com.yandex.mobile.ads.rewarded.RewardedAdLoadListener;
+import com.yandex.mobileads.common.AdError;
+import com.yandex.mobileads.common.AdRequestConfiguration;
+import com.yandex.mobileads.common.AdRequestError;
+import com.yandex.mobileads.common.ImpressionData;
+import com.yandex.mobileads.common.MobileAds;
+import com.yandex.mobileads.rewarded.Reward;
+import com.yandex.mobileads.rewarded.RewardedAd;
+import com.yandex.mobileads.rewarded.RewardedAdEventListener;
+import com.yandex.mobileads.rewarded.RewardedAdLoadListener;
+import com.yandex.mobileads.rewarded.RewardedAdLoader;
 
 public class MainActivity extends AppCompatActivity {
 
-    private WebView webView;
-    private RewardedAd rewardedAd;
-
-    // ⚠️ СНАЧАЛА ТЕСТОВЫЙ ID — после проверки замени на R-M-20627951-1
     private static final String AD_UNIT_ID = "R-M-20627951-1";
-    // private static final String AD_UNIT_ID = "R-M-20627951-1";
 
-    private static final String TAG = "SalviaAds";
+    private WebView webView;
+    private RewardedAdLoader rewardedAdLoader;
+    @Nullable private RewardedAd rewardedAd;
+    private boolean rewardedFlag = false;
 
+    @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
         webView = findViewById(R.id.webview);
-        configureWebView();
-
-        // Регистрируем JS-мост "YandexAds" — его вызывает HTML
-        webView.addJavascriptInterface(new AdsBridge(), "YandexAds");
-
-        // Загружаем HTML из папки assets
-        webView.loadUrl("file:///android_asset/index.html");
-
-        // Инициализируем SDK Яндекса
-        MobileAds.initialize(this, this::loadAd);
-    }
-
-    private void configureWebView() {
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
+        s.setAllowContentAccess(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
-
-        webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient());
-    }
+        webView.addJavascriptInterface(new AdBridge(), "YandexAds");
+        webView.loadUrl("file:///android_asset/index.html");
 
-    private void loadAd() {
-        rewardedAd = new RewardedAd(this);
-        rewardedAd.setAdUnitId(AD_UNIT_ID);
+        MobileAds.initialize(this, () -> { });
 
-        rewardedAd.setRewardedAdLoadListener(new RewardedAdLoadListener() {
+        rewardedAdLoader = new RewardedAdLoader(this);
+        rewardedAdLoader.setAdLoadListener(new RewardedAdLoadListener() {
             @Override
-            public void onAdLoaded() {
-                Log.d(TAG, "Реклама загружена и готова к показу");
+            public void onAdLoaded(@NonNull RewardedAd ad) {
+                rewardedAd = ad;
             }
-
             @Override
-            public void onAdFailedToLoad(AdRequestError error) {
-                Log.e(TAG, "Ошибка загрузки: " + error.getDescription());
-                new Handler(Looper.getMainLooper())
-                        .postDelayed(MainActivity.this::loadAd, 5000);
+            public void onAdFailedToLoad(@NonNull AdRequestError error) {
+                rewardedAd = null;
             }
         });
+        loadRewardedAd();
+    }
 
-        rewardedAd.loadAd();
+    private void loadRewardedAd() {
+        AdRequestConfiguration cfg = new AdRequestConfiguration.Builder(AD_UNIT_ID).build();
+        rewardedAdLoader.loadAd(cfg);
     }
 
     private void jsResult(boolean ok) {
-        webView.evaluateJavascript(
-                "if(window.__onAdResult) window.__onAdResult(" + ok + ");",
-                null
-        );
+        webView.evaluateJavascript("if(window.__onAdResult)window.__onAdResult(" + ok + ")", null);
     }
 
-    public class AdsBridge {
-
+    private class AdBridge {
         @JavascriptInterface
         public void showRewardedAd() {
             runOnUiThread(() -> {
-                if (rewardedAd == null || !rewardedAd.isLoaded()) {
-                    Log.w(TAG, "Реклама ещё не загружена");
+                if (rewardedAd == null) {
                     jsResult(false);
-                    loadAd();
                     return;
                 }
-
-                rewardedAd.setRewardedAdEventListener(new RewardedAdEventListener() {
-                    @Override
-                    public void onRewarded(Reward reward) {
-                        Log.d(TAG, "Награда получена: "
-                                + reward.getAmount() + " " + reward.getType());
+                rewardedFlag = false;
+                rewardedAd.setAdEventListener(new RewardedAdEventListener() {
+                    @Override public void onAdShown() { }
+                    @Override public void onAdClicked() { }
+                    @Override public void onAdImpression(@Nullable ImpressionData data) { }
+                    @Override public void onRewarded(@NonNull Reward reward) {
+                        rewardedFlag = true;
                         jsResult(true);
                     }
-
-                    @Override
-                    public void onAdFailedToShow(com.yandex.mobile.ads.common.AdError error) {
-                        Log.e(TAG, "Ошибка показа: " + error.getDescription());
+                    @Override public void onAdFailedToShow(@NonNull AdError error) {
                         jsResult(false);
+                        cleanupAd();
+                        loadRewardedAd();
                     }
-
-                    @Override
-                    public void onAdDismissed() {
-                        Log.d(TAG, "Реклама закрыта — загружаем следующую");
-                        loadAd();
+                    @Override public void onAdDismissed() {
+                        if (!rewardedFlag) jsResult(false);
+                        cleanupAd();
+                        loadRewardedAd();
                     }
-
-                    @Override public void onAdShown() {}
-                    @Override public void onAdClicked() {}
-                    @Override public void onAdImpression(ImpressionData d) {}
                 });
-
-                rewardedAd.show();
+                rewardedAd.show(MainActivity.this);
             });
         }
     }
 
+    private void cleanupAd() {
+        if (rewardedAd != null) {
+            rewardedAd.setAdEventListener(null);
+            rewardedAd = null;
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (rewardedAdLoader != null) {
+            rewardedAdLoader.setAdLoadListener(null);
+            rewardedAdLoader = null;
+        }
+        cleanupAd();
+        super.onDestroy();
+    }
+
     @Override
     public void onBackPressed() {
-        if (webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
+        if (webView.canGoBack()) webView.goBack();
+        else super.onBackPressed();
     }
 }
