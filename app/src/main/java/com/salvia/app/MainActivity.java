@@ -1,34 +1,27 @@
 package com.salvia.app;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.yandex.mobileads.common.AdError;
-import com.yandex.mobileads.common.AdRequestConfiguration;
-import com.yandex.mobileads.common.AdRequestError;
-import com.yandex.mobileads.common.ImpressionData;
-import com.yandex.mobileads.common.MobileAds;
-import com.yandex.mobileads.rewarded.Reward;
-import com.yandex.mobileads.rewarded.RewardedAd;
-import com.yandex.mobileads.rewarded.RewardedAdEventListener;
-import com.yandex.mobileads.rewarded.RewardedAdLoadListener;
-import com.yandex.mobileads.rewarded.RewardedAdLoader;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 
 public class MainActivity extends AppCompatActivity {
 
     private static final String AD_UNIT_ID = "R-M-20627951-1";
+    private static final String[] PKGS = {"com.yandex.mobileads", "com.yandex.mobile.ads"};
 
     private WebView webView;
-    private RewardedAdLoader rewardedAdLoader;
-    @Nullable private RewardedAd rewardedAd;
+    private Object loader;
+    private Object loadedAd;
     private boolean rewardedFlag = false;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -48,78 +41,111 @@ public class MainActivity extends AppCompatActivity {
         webView.addJavascriptInterface(new AdBridge(), "YandexAds");
         webView.loadUrl("file:///android_asset/index.html");
 
-        MobileAds.initialize(this, () -> { });
+        initAds();
+    }
 
-        rewardedAdLoader = new RewardedAdLoader(this);
-        rewardedAdLoader.setAdLoadListener(new RewardedAdLoadListener() {
-            @Override
-            public void onAdLoaded(@NonNull RewardedAd ad) {
-                rewardedAd = ad;
+    private Class<?> cls(String suffix) throws ClassNotFoundException {
+        ClassNotFoundException last = null;
+        for (String p : PKGS) {
+            try { return Class.forName(p + "." + suffix); }
+            catch (ClassNotFoundException e) { last = e; }
+        }
+        throw last;
+    }
+
+    private static Object call(Object target, String name, Object... args) throws Exception {
+        for (Method m : target.getClass().getMethods()) {
+            if (m.getName().equals(name) && m.getParameterTypes().length == args.length) {
+                m.setAccessible(true);
+                return m.invoke(target, args);
             }
-            @Override
-            public void onAdFailedToLoad(@NonNull AdRequestError error) {
-                rewardedAd = null;
-            }
-        });
-        loadRewardedAd();
+        }
+        throw new NoSuchMethodException(name);
+    }
+
+    private Object proxy(Class<?> iface, final boolean isLoad) {
+        return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[]{iface},
+            new InvocationHandler() {
+                @Override
+                public Object invoke(Object p, Method m, Object[] a) {
+                    String n = m.getName();
+                    if (isLoad) {
+                        if (n.equals("onAdLoaded") && a != null && a.length > 0) loadedAd = a[0];
+                        else if (n.equals("onAdFailedToLoad")) loadedAd = null;
+                    } else {
+                        if (n.equals("onRewarded")) { rewardedFlag = true; jsResult(true); }
+                        else if (n.equals("onAdDismissed")) {
+                            if (!rewardedFlag) jsResult(false);
+                            clearAd(); loadRewardedAd();
+                        }
+                        else if (n.equals("onAdFailedToShow")) { jsResult(false); clearAd(); loadRewardedAd(); }
+                    }
+                    return null;
+                }
+            });
+    }
+
+    private void initAds() {
+        try {
+            Class<?> loaderCls = cls("rewarded.RewardedAdLoader");
+            loader = loaderCls.getConstructor(Context.class).newInstance(this);
+            Class<?> loadListener = cls("rewarded.RewardedAdLoadListener");
+            call(loader, "setAdLoadListener", proxy(loadListener, true));
+            loadRewardedAd();
+        } catch (Throwable t) {
+            loader = null;
+        }
     }
 
     private void loadRewardedAd() {
-        AdRequestConfiguration cfg = new AdRequestConfiguration.Builder(AD_UNIT_ID).build();
-        rewardedAdLoader.loadAd(cfg);
+        if (loader == null) return;
+        try {
+            Class<?> builderCls = cls("common.AdRequestConfiguration$Builder");
+            Object builder = builderCls.getConstructor(String.class).newInstance(AD_UNIT_ID);
+            Object cfg = call(builder, "build");
+            call(loader, "loadAd", cfg);
+        } catch (Throwable ignored) { }
+    }
+
+    private void clearAd() {
+        if (loadedAd != null) {
+            try { call(loadedAd, "setAdEventListener", new Object[]{null}); } catch (Throwable ignored) { }
+            loadedAd = null;
+        }
     }
 
     private void jsResult(boolean ok) {
         webView.evaluateJavascript("if(window.__onAdResult)window.__onAdResult(" + ok + ")", null);
     }
 
-    private class AdBridge {
-        @JavascriptInterface
-        public void showRewardedAd() {
-            runOnUiThread(() -> {
-                if (rewardedAd == null) {
-                    jsResult(false);
-                    return;
-                }
-                rewardedFlag = false;
-                rewardedAd.setAdEventListener(new RewardedAdEventListener() {
-                    @Override public void onAdShown() { }
-                    @Override public void onAdClicked() { }
-                    @Override public void onAdImpression(@Nullable ImpressionData data) { }
-                    @Override public void onRewarded(@NonNull Reward reward) {
-                        rewardedFlag = true;
-                        jsResult(true);
-                    }
-                    @Override public void onAdFailedToShow(@NonNull AdError error) {
-                        jsResult(false);
-                        cleanupAd();
-                        loadRewardedAd();
-                    }
-                    @Override public void onAdDismissed() {
-                        if (!rewardedFlag) jsResult(false);
-                        cleanupAd();
-                        loadRewardedAd();
-                    }
-                });
-                rewardedAd.show(MainActivity.this);
-            });
+    private void showAd() {
+        if (loadedAd == null) { jsResult(false); return; }
+        try {
+            Class<?> evCls = cls("rewarded.RewardedAdEventListener");
+            rewardedFlag = false;
+            call(loadedAd, "setAdEventListener", proxy(evCls, false));
+            call(loadedAd, "show", this);
+        } catch (Throwable t) {
+            jsResult(false);
         }
     }
 
-    private void cleanupAd() {
-        if (rewardedAd != null) {
-            rewardedAd.setAdEventListener(null);
-            rewardedAd = null;
+    private class AdBridge {
+        @JavascriptInterface
+        public void showRewardedAd() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { showAd(); }
+            });
         }
     }
 
     @Override
     protected void onDestroy() {
-        if (rewardedAdLoader != null) {
-            rewardedAdLoader.setAdLoadListener(null);
-            rewardedAdLoader = null;
+        if (loader != null) {
+            try { call(loader, "setAdLoadListener", new Object[]{null}); } catch (Throwable ignored) { }
+            loader = null;
         }
-        cleanupAd();
+        clearAd();
         super.onDestroy();
     }
 
