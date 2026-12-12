@@ -14,8 +14,18 @@ android {
         versionName "1.1"
     }
 
+    signingConfigs {
+        release {
+            storeFile file('salvia.keystore')
+            storePassword 'Salvia2026'
+            keyAlias 'salvia'
+            keyPassword 'Salvia2026'
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig signingConfigs.release
             minifyEnabled false
         }
     }
